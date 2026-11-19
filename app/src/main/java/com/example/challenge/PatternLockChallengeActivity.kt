@@ -79,6 +79,18 @@ class PatternLockChallengeActivity : BaseChallengeActivity() {
     private val userPatternState = MutableStateFlow<List<Int>>(emptyList())
     val userPattern = userPatternState.asStateFlow()
 
+    private val roundState = MutableStateFlow(1)
+    val round = roundState.asStateFlow()
+
+    private val roundTotalState = MutableStateFlow(2)
+    val roundTotal = roundTotalState.asStateFlow()
+
+    private val reverseState = MutableStateFlow(false)
+    val reverse = reverseState.asStateFlow()
+
+    private var roundLengths: List<Int> = listOf(4, 5)
+    private var roundReverse: List<Boolean> = listOf(false, true)
+
     override fun getChallengeType(): ChallengeType = ChallengeType.PATTERN_LOCK
 
     override fun getStageTimeLimit(stage: Int): Int = when (stage) {
@@ -96,20 +108,41 @@ class PatternLockChallengeActivity : BaseChallengeActivity() {
         setupPattern(1)
     }
 
+    // Low: 2 rounds, Moderate: 3 rounds, Difficult: 3 rounds. Some rounds must be drawn BACKWARDS.
     private fun setupPattern(stage: Int) {
-        val (cols, rows, patternLen) = when (stage) {
-            1 -> Triple(2, 3, 5) // Low: 2x3 = 6 dots, length 5
-            2 -> Triple(3, 3, 7) // Moderate: 3x3 = 9 dots, length 7
-            3 -> Triple(3, 4, 10) // Difficult: 3x4 = 12 dots, length 10
-            else -> Triple(2, 3, 4)
+        when (stage) {
+            1 -> {
+                gridColsState.value = 2; gridRowsState.value = 3
+                roundLengths = listOf(4, 5); roundReverse = listOf(false, true)
+            }
+            2 -> {
+                gridColsState.value = 3; gridRowsState.value = 3
+                roundLengths = listOf(5, 6, 7); roundReverse = listOf(false, true, false)
+            }
+            else -> {
+                gridColsState.value = 3; gridRowsState.value = 4
+                roundLengths = listOf(7, 8, 10); roundReverse = listOf(true, false, true)
+            }
         }
+        roundTotalState.value = roundLengths.size
+        roundState.value = 1
+        startRound()
+    }
 
-        gridColsState.value = cols
-        gridRowsState.value = rows
-        val pattern = generateValidPattern(cols, rows, patternLen)
+    private fun startRound() {
+        val index = roundState.value - 1
+        val total = roundLengths.size
+        val pattern = generateValidPattern(gridColsState.value, gridRowsState.value, roundLengths[index])
+        reverseState.value = roundReverse[index]
         targetPatternState.value = pattern
         userPatternState.value = emptyList()
-        setFeedbackMessage("Start at dot 1 and follow the numbers 1 → ${pattern.size}")
+        setFeedbackMessage(
+            if (roundReverse[index]) {
+                "Round ${index + 1}/$total: draw it BACKWARDS (from ${pattern.size} down to 1)"
+            } else {
+                "Round ${index + 1}/$total: start at dot 1 and follow the numbers to ${pattern.size}"
+            }
+        )
     }
 
     // Clean, easy to read patterns: every step goes to a neighbouring dot (up, down, left, right
@@ -164,13 +197,20 @@ class PatternLockChallengeActivity : BaseChallengeActivity() {
 
     fun onUserPatternCompleted(pattern: List<Int>) {
         val target = targetPatternState.value
-        if (pattern.isNotEmpty() && (pattern == target || pattern == target.reversed())) {
-            setFeedbackMessage("Pattern verified! Stage Completed!", isSuccess = true)
-            completeCurrentStage()
+        val expected = if (reverseState.value) target.reversed() else target
+        if (pattern.isNotEmpty() && pattern == expected) {
+            if (roundState.value < roundTotalState.value) {
+                roundState.value = roundState.value + 1
+                startRound()
+            } else {
+                setFeedbackMessage("All rounds done! Stage completed!", isSuccess = true)
+                completeCurrentStage()
+            }
         } else {
-            // Keep the same pattern visible and let user retry immediately
-            setFeedbackMessage("Not correct. Start at dot 1 and follow the numbers in order.", isError = true)
-            userPatternState.value = emptyList()
+            // A wrong pattern sends you back to round 1 with a brand new pattern
+            roundState.value = 1
+            startRound()
+            setFeedbackMessage("Wrong! Back to round 1 with a new pattern", isError = true)
         }
     }
 
@@ -185,6 +225,9 @@ class PatternLockChallengeActivity : BaseChallengeActivity() {
         val target by targetPattern.collectAsState()
         val user by userPattern.collectAsState()
         val stage by currentStage.collectAsState()
+        val roundNow by round.collectAsState()
+        val roundsAll by roundTotal.collectAsState()
+        val backwards by reverse.collectAsState()
 
         PatternLockScreen(
             cols = cols,
@@ -192,6 +235,9 @@ class PatternLockChallengeActivity : BaseChallengeActivity() {
             targetPattern = target,
             userPattern = user,
             currentStage = stage,
+            round = roundNow,
+            totalRounds = roundsAll,
+            reverse = backwards,
             onPatternUpdate = { onUserPatternUpdated(it) },
             onPatternComplete = { onUserPatternCompleted(it) },
             onClear = { clearDrawnPattern() },
@@ -207,6 +253,9 @@ fun PatternLockScreen(
     targetPattern: List<Int>,
     userPattern: List<Int>,
     currentStage: Int,
+    round: Int = 1,
+    totalRounds: Int = 1,
+    reverse: Boolean = false,
     onPatternUpdate: (List<Int>) -> Unit,
     onPatternComplete: (List<Int>) -> Unit,
     onClear: () -> Unit,
@@ -219,7 +268,7 @@ fun PatternLockScreen(
     var referenceVisible by remember(targetPattern) { mutableStateOf(true) }
     LaunchedEffect(targetPattern) {
         referenceVisible = true
-        kotlinx.coroutines.delay(if (currentStage == 1) 6000L else if (currentStage == 2) 4000L else 3000L)
+        kotlinx.coroutines.delay(if (currentStage == 1) 3000L else if (currentStage == 2) 2000L else 1500L)
         referenceVisible = false
     }
 
@@ -274,7 +323,7 @@ fun PatternLockScreen(
                             color = MaterialTheme.colorScheme.primary
                         )
                         Text(
-                            text = if (referenceVisible) "Grid: ${cols}×${rows} • Memorize it, it will hide" else "Hidden! Draw the pattern from memory",
+                            text = "Round $round/$totalRounds · " + (if (referenceVisible) "MEMORIZE" else "HIDDEN") + (if (reverse) " · draw it BACKWARDS" else " · draw it forward"),
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

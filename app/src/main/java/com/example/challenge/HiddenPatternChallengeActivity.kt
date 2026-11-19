@@ -36,7 +36,7 @@ import kotlinx.coroutines.flow.asStateFlow
 /**
  * Hidden Pattern: numbered dots are shown for a few seconds, then they disappear and you tap the
  * dots from memory. The last stage asks for the REVERSE order.
- * Low: 3x3 grid, 5 dots. Moderate: 3x4 grid, 7 dots. Difficult: 4x4 grid, 9 dots, reverse order.
+ * Low: 2 rounds, Moderate: 3 rounds, Difficult: 3 rounds (some in reverse). Dots show for 3s / 2s / 1.5s.
  */
 class HiddenPatternChallengeActivity : BaseChallengeActivity() {
 
@@ -61,15 +61,22 @@ class HiddenPatternChallengeActivity : BaseChallengeActivity() {
     private val reverseState = MutableStateFlow(false)
     val reverse = reverseState.asStateFlow()
 
-    private var patternLength = 5
-    private var showMs = 4000L
+    private val roundState = MutableStateFlow(1)
+    val round = roundState.asStateFlow()
+
+    private val totalRoundsState = MutableStateFlow(2)
+    val totalRounds = totalRoundsState.asStateFlow()
+
+    private var roundLengths: List<Int> = listOf(4, 5)
+    private var roundReverse: List<Boolean> = listOf(false, true)
+    private var showMs = 3000L
 
     override fun getChallengeType(): ChallengeType = ChallengeType.HIDDEN_PATTERN
 
     override fun getStageTimeLimit(stage: Int): Int = when (stage) {
-        1 -> 50
-        2 -> 75
-        else -> 100
+        1 -> 60
+        2 -> 100
+        else -> 140
     }
 
     override fun onStageStarted(stage: Int) {
@@ -80,30 +87,34 @@ class HiddenPatternChallengeActivity : BaseChallengeActivity() {
         setupStage(1)
     }
 
+    // Low: 2 rounds, Moderate: 3 rounds, Difficult: 3 rounds. Some rounds are in REVERSE order.
     private fun setupStage(stage: Int) {
         when (stage) {
             1 -> {
                 colsState.value = 3; rowsState.value = 3
-                patternLength = 5; showMs = 4000L; reverseState.value = false
+                roundLengths = listOf(4, 5); roundReverse = listOf(false, true); showMs = 3000L
             }
             2 -> {
                 colsState.value = 3; rowsState.value = 4
-                patternLength = 7; showMs = 3500L; reverseState.value = false
+                roundLengths = listOf(5, 6, 7); roundReverse = listOf(false, true, false); showMs = 2000L
             }
             else -> {
                 colsState.value = 4; rowsState.value = 4
-                patternLength = 9; showMs = 3500L; reverseState.value = true
+                roundLengths = listOf(7, 8, 9); roundReverse = listOf(true, false, true); showMs = 1500L
             }
         }
-        setFeedbackMessage(null)
+        totalRoundsState.value = roundLengths.size
+        roundState.value = 1
         startRound()
     }
 
     private fun startRound() {
         token++
         val myToken = token
+        val index = roundState.value - 1
         val total = colsState.value * rowsState.value
-        patternState.value = (0 until total).shuffled().take(patternLength)
+        reverseState.value = roundReverse[index]
+        patternState.value = (0 until total).shuffled().take(roundLengths[index])
         tappedState.value = emptyList()
         phaseState.value = "show"
         handler.postDelayed({
@@ -123,12 +134,19 @@ class HiddenPatternChallengeActivity : BaseChallengeActivity() {
             val updated = done + index
             tappedState.value = updated
             if (updated.size == order.size) {
-                phaseState.value = "done"
-                setFeedbackMessage("Perfect memory!", isSuccess = true)
-                completeCurrentStage()
+                if (roundState.value < totalRoundsState.value) {
+                    roundState.value = roundState.value + 1
+                    setFeedbackMessage("Round done! Next one", isSuccess = true)
+                    startRound()
+                } else {
+                    phaseState.value = "done"
+                    setFeedbackMessage("Perfect memory!", isSuccess = true)
+                    completeCurrentStage()
+                }
             }
         } else {
-            setFeedbackMessage("Wrong dot! New pattern", isError = true)
+            roundState.value = 1
+            setFeedbackMessage("Wrong dot! Back to round 1", isError = true)
             startRound()
         }
     }
@@ -146,6 +164,8 @@ class HiddenPatternChallengeActivity : BaseChallengeActivity() {
         val t by tapped.collectAsState()
         val ph by phase.collectAsState()
         val rev by reverse.collectAsState()
+        val rd by round.collectAsState()
+        val rt by totalRounds.collectAsState()
         HiddenPatternScreen(
             cols = c,
             rows = r,
@@ -153,6 +173,8 @@ class HiddenPatternChallengeActivity : BaseChallengeActivity() {
             tapped = t,
             phase = ph,
             reverse = rev,
+            round = rd,
+            totalRounds = rt,
             onDot = { onDotTapped(it) },
             modifier = modifier
         )
@@ -167,6 +189,8 @@ fun HiddenPatternScreen(
     tapped: List<Int>,
     phase: String,
     reverse: Boolean,
+    round: Int,
+    totalRounds: Int,
     onDot: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -178,7 +202,7 @@ fun HiddenPatternScreen(
     ) {
         Spacer(modifier = Modifier.height(8.dp))
         GameInfoPill(
-            text = if (phase == "show") "Memorize the order..." else "Tap from memory:  ${tapped.size} / ${pattern.size}"
+            text = "Round $round/$totalRounds  ·  " + (if (phase == "show") "Memorize the order" else "Tap from memory ${tapped.size}/${pattern.size}")
         )
         Spacer(modifier = Modifier.height(10.dp))
 
@@ -237,7 +261,7 @@ fun HiddenPatternScreen(
         }
 
         GameHint(
-            text = if (reverse) "Tap the dots in REVERSE order: last number first." else "Tap the dots in the same order: 1, 2, 3..."
+            text = if (reverse) "REVERSE round: tap the LAST number first, then go backwards." else "Forward round: tap the dots in order 1, 2, 3..."
         )
         Spacer(modifier = Modifier.height(4.dp))
     }

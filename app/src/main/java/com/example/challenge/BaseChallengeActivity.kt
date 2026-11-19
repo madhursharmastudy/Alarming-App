@@ -242,7 +242,9 @@ abstract class BaseChallengeActivity : ComponentActivity() {
         if (isCompletedState.value) return
 
         currentStageState.value = stage
-        val timeLimitSec = (getStageTimeLimit(stage) * WakeLevel.current(this).timeMultiplier).toInt().coerceAtLeast(10)
+        // Only the hardest stage gets 50% more time
+        val hardStageBonus = if (stage == 3) 1.5f else 1f
+        val timeLimitSec = (getStageTimeLimit(stage) * WakeLevel.current(this).timeMultiplier * hardStageBonus).toInt().coerceAtLeast(10)
         totalStageTimeState.value = timeLimitSec
         timeLeftState.value = timeLimitSec
 

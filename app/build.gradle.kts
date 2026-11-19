@@ -57,6 +57,10 @@ android {
     buildConfig = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
+  androidResources {
+    noCompress += "tflite"
+  }
+
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
@@ -100,6 +104,7 @@ dependencies {
   implementation(libs.androidx.room.runtime)
   implementation(libs.coil.compose)
   implementation(libs.mlkit.image.labeling)
+  implementation("com.google.mlkit:image-labeling-custom:17.0.3")
   implementation(libs.mlkit.barcode.scanning)
   implementation(libs.mlkit.face.detection)
   implementation(libs.converter.moshi)

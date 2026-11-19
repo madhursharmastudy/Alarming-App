@@ -22,6 +22,8 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.label.ImageLabel
 import com.google.mlkit.vision.label.ImageLabeler
 import com.google.mlkit.vision.label.ImageLabeling
+import com.google.mlkit.common.model.LocalModel
+import com.google.mlkit.vision.label.custom.CustomImageLabelerOptions
 import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
 import kotlinx.coroutines.flow.MutableStateFlow
 
@@ -41,15 +43,18 @@ class ObjectPhotoChallengeActivity : BaseChallengeActivity() {
     private var lastAnalyzed = 0L
     private var finished = false
     private var labeler: ImageLabeler? = null
+    private var netLabeler: ImageLabeler? = null
+    private var customMode = false
 
+    // Names come from the bundled MobileNet model (1000 everyday object classes)
     private val defaultTargets = listOf(
-        "a bottle" to listOf("bottle", "water bottle", "plastic bottle", "glass bottle", "drinkware"),
-        "a cup or mug" to listOf("cup", "mug", "coffee cup", "teacup"),
-        "a shoe" to listOf("shoe", "footwear", "sneaker", "sandal"),
-        "a plant" to listOf("plant", "flower", "leaf"),
-        "a laptop" to listOf("laptop", "netbook", "personal computer", "computer"),
-        "a book" to listOf("book", "paper"),
-        "a bag" to listOf("bag", "handbag", "backpack", "luggage")
+        "a bottle" to listOf("water bottle", "pop bottle", "wine bottle", "beer bottle", "pill bottle", "water jug"),
+        "a cup or mug" to listOf("cup", "coffee mug", "espresso", "measuring cup"),
+        "a shoe" to listOf("running shoe", "loafer", "sandal", "clog", "cowboy boot", "sneaker"),
+        "a chair" to listOf("chair", "throne"),
+        "a laptop" to listOf("laptop", "notebook", "desktop computer"),
+        "a book" to listOf("book jacket", "binder", "comic book"),
+        "a bag" to listOf("backpack", "purse", "plastic bag", "pencil case")
     )
 
     override fun getChallengeType(): ChallengeType = ChallengeType.OBJECT_PHOTO
@@ -69,11 +74,19 @@ class ObjectPhotoChallengeActivity : BaseChallengeActivity() {
         labeler = ImageLabeling.getClient(
             ImageLabelerOptions.Builder().setConfidenceThreshold(0.35f).build()
         )
+        val localModel = LocalModel.Builder().setAssetFilePath("mobilenet_v2.tflite").build()
+        netLabeler = ImageLabeling.getClient(
+            CustomImageLabelerOptions.Builder(localModel)
+                .setConfidenceThreshold(0.10f)
+                .setMaxResultCount(6)
+                .build()
+        )
     }
 
     override fun onDestroy() {
         super.onDestroy()
         labeler?.close()
+        netLabeler?.close()
     }
 
     override fun onStageStarted(stage: Int) {
@@ -93,10 +106,12 @@ class ObjectPhotoChallengeActivity : BaseChallengeActivity() {
             val chosen = custom.random()
             targetNameState.value = chosen
             keywords = listOf(chosen)
+            customMode = true
         } else {
             val (name, words) = defaultTargets.random()
             targetNameState.value = name
             keywords = words
+            customMode = false
         }
         hitCount = 0
         finished = false
@@ -105,7 +120,7 @@ class ObjectPhotoChallengeActivity : BaseChallengeActivity() {
     }
 
     private fun processFrame(image: InputImage, done: () -> Unit) {
-        val l = labeler
+        val l = if (customMode) labeler else netLabeler
         val now = SystemClock.elapsedRealtime()
         if (l == null || finished || now - lastAnalyzed < 600L) {
             done()
@@ -119,11 +134,17 @@ class ObjectPhotoChallengeActivity : BaseChallengeActivity() {
 
     private fun handleLabels(labels: List<ImageLabel>) {
         if (finished || isCompletedState.value) return
-        seenState.value = if (labels.isEmpty()) "" else "I see: " + labels.take(4).joinToString(", ") { it.text }
+        seenState.value = if (labels.isEmpty()) "" else "I see: " + labels.take(4).joinToString(", ") {
+            if (customMode) it.text else it.text + " " + (it.confidence * 100).toInt() + "%"
+        }
 
         val match = labels.any { label ->
             val text = label.text.lowercase()
-            keywords.any { k -> text.contains(k) || k.contains(text) }
+            if (customMode) {
+                keywords.any { k -> text.contains(k) || k.contains(text) }
+            } else {
+                keywords.any { k -> text == k || text.contains(k) }
+            }
         }
         hitCount = if (match) hitCount + 1 else 0
         if (hitCount >= 2) {

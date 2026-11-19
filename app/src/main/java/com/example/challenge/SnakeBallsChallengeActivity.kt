@@ -49,14 +49,17 @@ data class SnakeGameState(
 
 /**
  * Snake & Balls: steer the snake to the glowing ball. Each ball collected makes the snake longer and
- * faster, then a new ball appears. Crash into a wall or yourself and the balls start again from 0.
+ * a little faster, then a new ball appears.
+ * Controls: TURN LEFT / TURN RIGHT buttons (relative to where the snake is heading) or swipe.
+ * Low and Moderate: walls wrap around (you come out on the other side). Difficult: walls crash.
+ * Hitting yourself always sends the balls back to 0.
  * Low: 3 balls, Moderate: 6 balls, Difficult: 10 balls.
  */
 class SnakeBallsChallengeActivity : BaseChallengeActivity() {
 
     companion object {
-        const val COLS = 11
-        const val ROWS = 15
+        const val COLS = 9
+        const val ROWS = 12
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -69,7 +72,9 @@ class SnakeBallsChallengeActivity : BaseChallengeActivity() {
     private var dirY = 0
     private var pendingX = 1
     private var pendingY = 0
-    private var baseTickMs = 380L
+    private var baseTickMs = 520L
+    private var wrapWalls = true
+    private val turnQueue = ArrayList<Pair<Int, Int>>()
 
     override fun getChallengeType(): ChallengeType = ChallengeType.SNAKE_BALLS
 
@@ -94,15 +99,17 @@ class SnakeBallsChallengeActivity : BaseChallengeActivity() {
             else -> 10
         }
         baseTickMs = when (stage) {
-            1 -> 380L
-            2 -> 300L
-            else -> 230L
+            1 -> 520L
+            2 -> 420L
+            else -> 320L
         }
+        wrapWalls = stage < 3
         gameState.value = newState(target)
         dirX = 1
         dirY = 0
         pendingX = 1
         pendingY = 0
+        turnQueue.clear()
         setFeedbackMessage(null)
         token++
         scheduleTick()
@@ -128,7 +135,7 @@ class SnakeBallsChallengeActivity : BaseChallengeActivity() {
     private fun scheduleTick() {
         val myToken = token
         val collected = gameState.value.collected
-        val delayMs = (baseTickMs - 12L * collected).coerceAtLeast(120L)
+        val delayMs = (baseTickMs - 10L * collected).coerceAtLeast(200L)
         handler.postDelayed({
             if (myToken == token && !isCompletedState.value) {
                 tick()
@@ -140,11 +147,23 @@ class SnakeBallsChallengeActivity : BaseChallengeActivity() {
     private fun tick() {
         val s = gameState.value
         if (s.snake.isEmpty()) return
-        dirX = pendingX
-        dirY = pendingY
+        if (turnQueue.isNotEmpty()) {
+            val turn = turnQueue.removeAt(0)
+            dirX = turn.first
+            dirY = turn.second
+        }
+        pendingX = dirX
+        pendingY = dirY
         val head = s.snake.first()
-        val next = SnakeCell(head.x + dirX, head.y + dirY)
-        val hitWall = next.x < 0 || next.y < 0 || next.x >= COLS || next.y >= ROWS
+        var nx = head.x + dirX
+        var ny = head.y + dirY
+        val outside = nx < 0 || ny < 0 || nx >= COLS || ny >= ROWS
+        if (outside && wrapWalls) {
+            nx = (nx + COLS) % COLS
+            ny = (ny + ROWS) % ROWS
+        }
+        val next = SnakeCell(nx, ny)
+        val hitWall = outside && !wrapWalls
         val willEat = next == s.ball
         val body = if (willEat) s.snake else s.snake.dropLast(1)
 
@@ -155,6 +174,7 @@ class SnakeBallsChallengeActivity : BaseChallengeActivity() {
             dirY = 0
             pendingX = 1
             pendingY = 0
+            turnQueue.clear()
             return
         }
 
@@ -173,11 +193,23 @@ class SnakeBallsChallengeActivity : BaseChallengeActivity() {
         }
     }
 
+    private fun lastDirection(): Pair<Int, Int> {
+        return if (turnQueue.isNotEmpty()) turnQueue.last() else Pair(dirX, dirY)
+    }
+
+    /** Swipe: an absolute direction. The snake cannot turn back on itself. */
     fun changeDirection(dx: Int, dy: Int) {
-        // The snake cannot turn back on itself
-        if (dx == -dirX && dy == -dirY) return
-        pendingX = dx
-        pendingY = dy
+        val last = lastDirection()
+        if (dx == -last.first && dy == -last.second) return
+        if (dx == last.first && dy == last.second) return
+        if (turnQueue.size < 2) turnQueue.add(Pair(dx, dy))
+    }
+
+    /** Button: turn relative to where the snake is heading now (or after the queued turns). */
+    fun turn(left: Boolean) {
+        val last = lastDirection()
+        val next = if (left) Pair(last.second, -last.first) else Pair(-last.second, last.first)
+        if (turnQueue.size < 2) turnQueue.add(next)
     }
 
     override fun onDestroy() {
@@ -191,6 +223,7 @@ class SnakeBallsChallengeActivity : BaseChallengeActivity() {
         SnakeBallsScreen(
             state = s,
             onDirection = { dx, dy -> changeDirection(dx, dy) },
+            onTurn = { left -> turn(left) },
             modifier = modifier
         )
     }
@@ -200,6 +233,7 @@ class SnakeBallsChallengeActivity : BaseChallengeActivity() {
 fun SnakeBallsScreen(
     state: SnakeGameState,
     onDirection: (Int, Int) -> Unit,
+    onTurn: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val cols = SnakeBallsChallengeActivity.COLS
@@ -288,16 +322,12 @@ fun SnakeBallsScreen(
 
         Spacer(modifier = Modifier.height(8.dp))
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            GameKey(label = "\u25C0") { onDirection(-1, 0) }
-            GameKey(label = "\u25B2") { onDirection(0, -1) }
-            GameKey(label = "\u25BC") { onDirection(0, 1) }
-            GameKey(label = "\u25B6") { onDirection(1, 0) }
+            GameWideButton(label = "\u25C0  TURN LEFT", modifier = Modifier.weight(1f)) { onTurn(true) }
+            GameWideButton(label = "TURN RIGHT  \u25B6", modifier = Modifier.weight(1f)) { onTurn(false) }
         }
-        GameHint(text = "Swipe on the board or use the arrows. Hit a wall or yourself and you start again.")
+        GameHint(text = "Turn left or right from the snake\u2019s point of view (you can also swipe). Do not hit yourself!")
     }
 }
